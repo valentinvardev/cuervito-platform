@@ -23,6 +23,14 @@ import {
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 
 import { DISCIPLINAS } from "~/lib/disciplinas";
+import {
+  FILTROS,
+  POR_PAG,
+  type CuentasPanel,
+  type FiltroPanel,
+  type FotoPanel,
+  type PaginaPanel,
+} from "~/lib/fotos-panel";
 
 import { Desplegable } from "../../_components/desplegable";
 import { Fecha } from "../../_components/fecha";
@@ -38,15 +46,7 @@ import { type Colaborador, Equipo } from "./_equipo";
 import { Soltador } from "./_soltador";
 import { Visor } from "./_visor";
 
-type Foto = {
-  id: string;
-  url: string | null;
-  bib: string | null;
-  vendida: boolean;
-  ventas: number;
-  caras: number;
-  reconocida: boolean;
-};
+type Foto = FotoPanel;
 /** Lo del colaborador que mira: sus fotos, sus ventas y lo que le toca. */
 type MiParte = {
   fotos: number;
@@ -56,20 +56,11 @@ type MiParte = {
   alcance: "NONE" | "OWN" | "ALL";
 };
 
-const POR_PAG = 20;
-
 /** Tope de la portada. El mismo que acepta el endpoint. */
 const MAX_PORTADA = 8 * 1024 * 1024;
 
-// Las mismas que ofrece el alta: con dos listas distintas, el mismo deporte
-// queda escrito distinto según por dónde se cargó.
-
-const FILTROS = [
-  { k: "todas", txt: "Todas" },
-  { k: "sinrec", txt: "Sin reconocer" },
-  { k: "sindor", txt: "Sin dorsal" },
-  { k: "vend", txt: "Vendidas" },
-] as const;
+/** Cuánto se espera después de la última tecla del dorsal antes de pedir. */
+const RETARDO_DORSAL = 250;
 
 /**
  * Pantalla del evento.
@@ -79,12 +70,19 @@ const FILTROS = [
  * pantalla donde el fotógrafo viene a mirar sus fotos, ese espacio es de las
  * fotos: acá las solapas son una barra compacta.
  *
- * La grilla se pagina. Volcar miles de celdas de una hace que el navegador arme
- * miles de nodos y el scroll se ponga pesado justo donde se está trabajando.
+ * La grilla se pagina, y se pagina EN EL SERVIDOR: `fotos` es la primera página
+ * y las demás —otra página, otro filtro, un dorsal— se piden de a veinte a
+ * /api/dashboard/events/[id]/photos. Antes venían las 600 más nuevas y se
+ * filtraba acá, así que en un álbum más grande el resto no existía.
+ *
+ * La demo (`simulado`) no tiene servidor al que pedirle: ahí `fotos` son todas
+ * y se filtra en memoria, como antes.
  */
 export function Pantalla({
   evento,
   fotos,
+  totalFotos,
+  cuentas: cuentasIniciales,
   colaboradores,
   publico,
   yo,
@@ -133,7 +131,12 @@ export function Pantalla({
     ventas: number;
     recaudado: string;
   };
+  /** La primera página (con ?dorsal= aplicado). En la demo, todas. */
   fotos: Foto[];
+  /** Cuántas hay en esa primera vista, no cuántas vinieron. */
+  totalFotos?: number;
+  /** Cuántas hay en cada filtro, sobre el evento entero. */
+  cuentas?: CuentasPanel;
   colaboradores: Colaborador[];
   publico: string | null;
   yo: string;
@@ -226,7 +229,7 @@ export function Pantalla({
 
 
   const [solapa, setSolapa] = useState<"fotos" | "precio" | "equipo" | "info">("fotos");
-  const [filtro, setFiltro] = useState<string>("todas");
+  const [filtro, setFiltro] = useState<FiltroPanel>("todas");
   const [buscado, setBuscado] = useState(dorsalInicial);
   const [pagina, setPagina] = useState(1);
   // Buscar otro dorsal desde la barra estando ya en este evento es la misma
@@ -320,33 +323,103 @@ export function Pantalla({
     setViendo(null);
   }, [solapa, filtro, buscado, pagina]);
 
-  const cuentas = useMemo(() => {
-    const c = { todas: fotos.length, sinrec: 0, sindor: 0, vend: 0 };
+  /* ── La grilla ──────────────────────────────────────────────────────────
+     Dos caminos con la misma salida (trozo, cuántas hay, las cuentas):
+     en la demo se filtra `fotos` en memoria; en el panel de verdad se pide la
+     página al servidor. */
+
+  // El dorsal va con retardo porque cada tecla sería un pedido.
+  const [buscadoTardio, setBuscadoTardio] = useState(dorsalInicial);
+  useEffect(() => {
+    if (simulado) return;
+    const reloj = setTimeout(() => setBuscadoTardio(buscado), RETARDO_DORSAL);
+    return () => clearTimeout(reloj);
+  }, [buscado, simulado]);
+
+  // La vista con la que llegó la página: ésa ya está en `fotos`, no se pide.
+  const enInicial = filtro === "todas" && buscadoTardio === dorsalInicial && pagina === 1;
+
+  const [traida, setTraida] = useState<PaginaPanel | null>(null);
+  const [trayendo, setTrayendo] = useState(false);
+  const [falloGrilla, setFalloGrilla] = useState(false);
+  const [reintento, setReintento] = useState(0);
+  // Para descartar respuestas viejas: pasar tres páginas rápido puede hacer
+  // que la segunda llegue después de la tercera y pise lo que se está mirando.
+  const turno = useRef(0);
+
+  useEffect(() => {
+    if (simulado) return;
+    const mio = ++turno.current;
+    setFalloGrilla(false);
+    if (enInicial) {
+      setTraida(null);
+      setTrayendo(false);
+      return;
+    }
+    setTrayendo(true);
+    void (async () => {
+      try {
+        const u = new URLSearchParams({ filtro, pagina: String(pagina) });
+        if (buscadoTardio) u.set("dorsal", buscadoTardio);
+        const r = await fetch(`/api/dashboard/events/${evento.id}/photos?${u.toString()}`);
+        if (turno.current !== mio) return;
+        if (!r.ok) throw new Error(String(r.status));
+        const d = (await r.json()) as PaginaPanel;
+        if (turno.current !== mio) return;
+        setTraida(d);
+      } catch {
+        if (turno.current === mio) setFalloGrilla(true);
+      } finally {
+        if (turno.current === mio) setTrayendo(false);
+      }
+    })();
+    // `fotos` entra a propósito: cambia con cada router.refresh() —una subida
+    // que terminó, un borrado—, y ahí la página que se está mirando también
+    // quedó vieja.
+  }, [simulado, enInicial, filtro, buscadoTardio, pagina, fotos, evento.id, reintento]);
+
+  const enMemoria = useMemo(() => {
+    if (!simulado) return null;
+    const c: CuentasPanel = { todas: fotos.length, sinrec: 0, sindor: 0, vend: 0 };
     for (const f of fotos) {
       if (!f.reconocida) c.sinrec++;
       else if (!f.bib) c.sindor++;
       if (f.vendida) c.vend++;
     }
-    return c;
-  }, [fotos]);
+    const filtradas = fotos.filter((f) => {
+      if (filtro === "sinrec" && f.reconocida) return false;
+      if (filtro === "sindor" && (!f.reconocida || f.bib)) return false;
+      if (filtro === "vend" && !f.vendida) return false;
+      // Por prefijo y no exacto: se tipea "12" y aparecen 1247 y 1288
+      // mientras se sigue escribiendo.
+      if (buscado && !(f.bib ?? "").split(",").some((b) => b.trim().startsWith(buscado))) return false;
+      return true;
+    });
+    return { cuentas: c, filtradas };
+  }, [simulado, fotos, filtro, buscado]);
 
-  const filtradas = useMemo(
-    () =>
-      fotos.filter((f) => {
-        if (filtro === "sinrec" && f.reconocida) return false;
-        if (filtro === "sindor" && (!f.reconocida || f.bib)) return false;
-        if (filtro === "vend" && !f.vendida) return false;
-        // Por prefijo y no exacto: se tipea "12" y aparecen 1247 y 1288
-        // mientras se sigue escribiendo.
-        if (buscado && !(f.bib ?? "").split(",").some((b) => b.trim().startsWith(buscado))) return false;
-        return true;
-      }),
-    [fotos, filtro, buscado],
-  );
+  // Mientras viaja un pedido se sigue mostrando lo anterior: una grilla que
+  // se vacía y se vuelve a llenar en cada página parpadea.
+  const vista: PaginaPanel =
+    enInicial || !traida ? { fotos, total: totalFotos ?? fotos.length } : traida;
 
-  const paginas = Math.max(1, Math.ceil(filtradas.length / POR_PAG));
+  // Las cuentas por filtro son del evento entero y vienen con la página: no
+  // cambian al pasar de página, así que no se vuelven a pedir.
+  const cuentas: CuentasPanel = enMemoria?.cuentas ??
+    cuentasIniciales ?? { todas: evento.total, sinrec: 0, sindor: 0, vend: 0 };
+  const totalFiltradas = enMemoria ? enMemoria.filtradas.length : vista.total;
+  const paginas = Math.max(1, Math.ceil(totalFiltradas / POR_PAG));
   const pag = Math.min(pagina, paginas);
-  const trozo = filtradas.slice((pag - 1) * POR_PAG, pag * POR_PAG);
+  const trozo = enMemoria
+    ? enMemoria.filtradas.slice((pag - 1) * POR_PAG, pag * POR_PAG)
+    : vista.fotos;
+
+  // Borrar la última página entera deja `pagina` apuntando a una que ya no
+  // existe: el servidor contesta cero fotos y un total que da menos páginas.
+  useEffect(() => {
+    if (!simulado && !trayendo && pagina > paginas) setPagina(paginas);
+  }, [simulado, trayendo, pagina, paginas]);
+
   const faltan = evento.total - evento.reconocidas;
 
   return (
@@ -756,7 +829,7 @@ export function Pantalla({
 
             {trozo.length > 0 ? (
               <>
-                <div className="fg">
+                <div className="fg" aria-busy={trayendo} style={trayendo ? { opacity: 0.6 } : undefined}>
                   {trozo.map((f, i) => {
                     const elegida = elegidas.has(f.id);
                     return (
@@ -874,7 +947,19 @@ export function Pantalla({
                   <span className="pag-info">
                     {((pag - 1) * POR_PAG + 1).toLocaleString("es-AR")}–
                     {((pag - 1) * POR_PAG + trozo.length).toLocaleString("es-AR")} de{" "}
-                    {filtradas.length.toLocaleString("es-AR")}
+                    {totalFiltradas.toLocaleString("es-AR")}
+                    {falloGrilla && (
+                      <>
+                        {" · "}No se pudieron traer.{" "}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setReintento((n) => n + 1)}
+                        >
+                          Reintentar
+                        </button>
+                      </>
+                    )}
                   </span>
                   <div className="pag-btns">
                     {/* Deshabilitados en los extremos y no escondidos: si
@@ -901,7 +986,7 @@ export function Pantalla({
                     estando en Todas, que no lleva a ninguna parte: lo que hay
                     que hacer ahí es subir fotos, y el soltador está arriba. */}
                 <h3>
-                  {fotos.length === 0
+                  {cuentas.todas === 0
                     ? comoColaborador
                       ? "Todavía no subiste fotos a este evento"
                       : "Todavía no hay fotos en este evento"
@@ -910,7 +995,7 @@ export function Pantalla({
                       : "No hay fotos con ese filtro"}
                 </h3>
                 <p>
-                  {fotos.length === 0
+                  {cuentas.todas === 0
                     ? "Subilas desde el recuadro de arriba. Podés soltar la carpeta entera del evento."
                     : buscado
                       ? "Puede que el dorsal no se haya leído bien, o que esa foto todavía esté procesando."

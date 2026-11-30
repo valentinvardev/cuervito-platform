@@ -4,6 +4,8 @@ import { env } from "~/env";
 import { accesoEvento } from "~/server/acceso-evento";
 import { dondeApartadaPreview } from "~/server/cola-fotos";
 import { db } from "~/server/db";
+import { cuentasDelPanel, paginaDelPanel } from "~/server/fotos-panel";
+import { sanearDorsal } from "~/lib/fotos-panel";
 import { puedeUsarHistorias } from "~/server/historias/acceso";
 import { resolveMediaUrl } from "~/server/media";
 import { barridoDe } from "~/lib/barrido";
@@ -14,10 +16,9 @@ import { Pantalla } from "./_pantalla";
 
 export const dynamic = "force-dynamic";
 
-// Techo de fotos que se traen. La grilla pagina de a 20, pero el filtro y la
-// búsqueda por dorsal trabajan sobre el conjunto, así que hace falta tenerlo
-// en memoria. Con más que esto conviene mover el filtrado al servidor.
-const TOPE = 600;
+// La grilla ya no trae un techo de fotos para filtrar en el navegador: el
+// filtro, el dorsal y la página se resuelven en ~/server/fotos-panel. Con el
+// techo de 600, un álbum más grande escondía las fotos más viejas.
 
 export default async function V2Evento({
   params,
@@ -30,7 +31,7 @@ export default async function V2Evento({
   // ?dorsal= viene del buscador de la barra: llega con las fotos de ese
   // dorsal ya filtradas. Con el mismo saneo que el campo de dorsal.
   const pedido = (await searchParams).dorsal;
-  const dorsal = (Array.isArray(pedido) ? pedido[0] : pedido)?.replace(/[^0-9]/g, "").slice(0, 5) ?? "";
+  const dorsal = sanearDorsal(Array.isArray(pedido) ? pedido[0] : pedido);
   const { userId, nombre, rol, historiasEnabled } = await sesionPanel();
 
   // Quién mira: el dueño, un colaborador o un admin (ver acceso-evento.ts).
@@ -92,35 +93,19 @@ export default async function V2Evento({
   const mias = comoColaborador ? { uploadedById: userId } : {};
   const visibles = { eventId: id, deletedAt: null, fileSize: { not: null }, ...mias };
 
-  // Los conteos van al servidor y no se sacan del arreglo de fotos: ese está
-  // topeado en TOPE, así que en un evento grande contar sobre él daría
-  // "580 de 580" cuando hay 3.000.
-  const [fotos, total, reconocidas, conDorsal, vendidas, noVisibles, noSePudieron, porSubidor, comisiones] =
+  // La primera página de la grilla viaja con el HTML, con el ?dorsal= ya
+  // aplicado; las demás las pide el navegador al mismo código por el endpoint.
+  // Los conteos salen de la base y no de las fotos que vinieron: son veinte.
+  const alcance = { eventId: id, mias };
+  const [primera, cuentas, conDorsal, vendidas, noVisibles, noSePudieron, porSubidor, comisiones] =
     await Promise.all([
-      db.photo.findMany({
-        where: visibles,
-        orderBy: { createdAt: "desc" },
-        take: TOPE,
-        select: {
-          id: true,
-          bibNumbers: true,
-          previewKey: true,
-          previewCleanKey: true,
-          ocrProcessedAt: true,
-          // Las caras indexadas de cada foto. Es lo que se muestra al pasar el
-          // mouse, y es el dato que dice si esa foto la va a encontrar alguien:
-          // una foto sin caras existe en la galería y no aparece en ninguna
-          // búsqueda por selfie.
-          _count: { select: { faceRecords: true } },
-        },
-      }),
-      // Los tres con EXACTAMENTE el mismo filtro que la grilla, incluido
-      // fileSize: una fila sin tamaño es una subida que se firmó y nunca llegó,
-      // y no es una foto: no se ve, no se puede vender y no se va a reconocer
-      // nunca. Contándolas, un evento de 12 fotos decía "12 de 15 reconocidas"
-      // y se quedaba ahí para siempre, porque esas tres no existen.
-      db.photo.count({ where: visibles }),
-      db.photo.count({ where: { ...visibles, ocrProcessedAt: { not: null } } }),
+      paginaDelPanel({ ...alcance, filtro: "todas", dorsal, pagina: 1 }),
+      // Con EXACTAMENTE el mismo filtro que la grilla, incluido fileSize: una
+      // fila sin tamaño es una subida que se firmó y nunca llegó, y no es una
+      // foto: no se ve, no se puede vender y no se va a reconocer nunca.
+      // Contándolas, un evento de 12 fotos decía "12 de 15 reconocidas" y se
+      // quedaba ahí para siempre, porque esas tres no existen.
+      cuentasDelPanel(alcance),
       db.photo.count({
         where: { ...visibles, AND: [{ bibNumbers: { not: null } }, { bibNumbers: { not: "" } }] },
       }),
@@ -167,12 +152,13 @@ export default async function V2Evento({
       }),
     ]);
 
-  // Cuántas veces se vendió cada foto, no sólo si se vendió: una foto que
-  // compraron seis personas es la que conviene mirar para saber qué funciona.
-  const ventasPorFoto = new Map<string, number>();
+  const total = cuentas.todas;
+  const reconocidas = cuentas.todas - cuentas.sinrec;
+
+  // Cuántas vendió cada uno del equipo. Las ventas de cada foto de la grilla
+  // las trae paginaDelPanel, sólo para las que se están mirando.
   const vendidasPor = new Map<string, number>();
   for (const v of vendidas) {
-    if (v.photoId) ventasPorFoto.set(v.photoId, (ventasPorFoto.get(v.photoId) ?? 0) + 1);
     // Las fotos de antes de que existiera "quién la subió" son del dueño.
     const quien = v.photo?.uploadedById ?? e.ownerId;
     vendidasPor.set(quien, (vendidasPor.get(quien) ?? 0) + 1);
@@ -183,18 +169,6 @@ export default async function V2Evento({
     fotosDe.set(quien, (fotosDe.get(quien) ?? 0) + g._count._all);
   }
   const comisionDe = new Map(comisiones.map((c) => [c.userId, c._sum.amountCents ?? 0]));
-
-  const conUrl = await Promise.all(
-    fotos.map(async (f) => ({
-      id: f.id,
-      url: await resolveMediaUrl(f.previewCleanKey ?? f.previewKey ?? "").catch(() => null),
-      bib: f.bibNumbers,
-      vendida: (ventasPorFoto.get(f.id) ?? 0) > 0,
-      ventas: ventasPorFoto.get(f.id) ?? 0,
-      caras: f._count.faceRecords,
-      reconocida: f.ocrProcessedAt !== null,
-    })),
-  );
 
   // El equipo. La plata —vendidas, lo que se le debe— y los emails los ve
   // sólo el dueño: al colaborador se le prometió que no ve las ventas de los
@@ -274,7 +248,9 @@ export default async function V2Evento({
         ventas: comoColaborador ? 0 : e.sales.length,
         recaudado: comoColaborador ? "" : pesos(e.sales.reduce((a, s) => a + s.sellerNetCents, 0)),
       }}
-      fotos={conUrl}
+      fotos={primera.fotos}
+      totalFotos={primera.total}
+      cuentas={cuentas}
       historias={historias}
       colaboradores={colaboradores}
       deudaTotal={deudaTotal > 0 ? pesos(deudaTotal) : null}
