@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { auth } from "~/server/auth";
 import { resolveAvatarUrl } from "~/server/avatar";
 import { db } from "~/server/db";
+import { slugReservado } from "~/lib/slugs-reservados";
 
 import { iniciales, slugDeNombre } from "./formato";
 import type { DatosPerfil } from "./perfil-modal";
@@ -33,6 +34,8 @@ export async function sesionPanel() {
     select: {
       name: true,
       slug: true,
+      // Para perfilDelRiel, que la anota en las cuentas que entraron por Google.
+      onboardingCompletedAt: true,
       image: true,
       bio: true,
       // Para el diálogo de perfil del riel, que se abre sin ir a buscar nada.
@@ -90,7 +93,13 @@ export async function perfilDelRiel(s: Awaited<ReturnType<typeof sesionPanel>>):
     name: yo?.name ?? "",
     // Con la red de asegurarSlug: el diálogo no muestra la dirección, y sin
     // una guardar fallaría por un campo que no hay forma de arreglar ahí.
-    slug: await asegurarSlug(userId, yo?.name ?? nombre, yo?.slug ?? null),
+    slug: await asegurarSlug(
+      userId,
+      yo?.name ?? nombre,
+      yo?.slug ?? null,
+      // Sin fila no hay nada que anotar: se trata como completa.
+      yo?.onboardingCompletedAt !== null,
+    ),
     bio: yo?.bio ?? "",
     instagramUrl: yo?.instagramUrl ?? "",
     websiteUrl: yo?.websiteUrl ?? "",
@@ -100,15 +109,38 @@ export async function perfilDelRiel(s: Awaited<ReturnType<typeof sesionPanel>>):
   };
 }
 
-export async function asegurarSlug(userId: string, nombre: string, actual: string | null) {
-  const base = slugDeNombre(nombre);
-  if (actual) return actual;
-  let slug = base;
-  for (let i = 2; i < 50; i++) {
-    const tomado = await db.user.findUnique({ where: { slug }, select: { id: true } });
-    if (!tomado) break;
-    slug = `${base}-${i}`;
+/**
+ * Además de la dirección, deja la cuenta dada de alta para la tienda.
+ *
+ * La tienda no muestra nada de una cuenta sin onboardingCompletedAt (ver
+ * app/[slug]/_datos.ts). El registro con email pone esa fecha al crear la
+ * cuenta; el de Google no pasa por ningún código nuestro —la fila la crea el
+ * adaptador de NextAuth— y entra directo al panel, que no exige el paso. El
+ * resultado era un fotógrafo que subía, conectaba Mercado Pago y publicaba, y
+ * un link que daba 404. Quien llegó al panel ya tiene lo que pedía ese paso
+ * (nombre y dirección), así que se anota acá, que corre en cada pantalla.
+ */
+export async function asegurarSlug(
+  userId: string,
+  nombre: string,
+  actual: string | null,
+  altaCompleta = true,
+) {
+  if (actual && altaCompleta) return actual;
+  let slug = actual;
+  if (!slug) {
+    const base = slugDeNombre(nombre);
+    slug = base;
+    for (let i = 2; i < 50; i++) {
+      const tomado =
+        slugReservado(slug) || (await db.user.findUnique({ where: { slug }, select: { id: true } }));
+      if (!tomado) break;
+      slug = `${base}-${i}`;
+    }
   }
-  await db.user.update({ where: { id: userId }, data: { slug } });
+  await db.user.update({
+    where: { id: userId },
+    data: { slug, ...(altaCompleta ? {} : { onboardingCompletedAt: new Date() }) },
+  });
   return slug;
 }
