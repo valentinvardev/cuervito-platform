@@ -5,10 +5,14 @@ import { auth } from "~/server/auth";
 import { db } from "~/server/db";
 import { exchangeOAuthCode, fetchMpUser } from "~/server/mp";
 
+// Las redirecciones salen con la URL pública: detrás del proxy, req.url es
+// localhost y el navegador terminaba en una página que no existe.
+const BASE = env.NEXT_PUBLIC_BASE_URL.replace(/\/$/, "");
+
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.redirect(new URL("/login", req.url));
+    return NextResponse.redirect(new URL("/login", BASE));
   }
 
   const url = new URL(req.url);
@@ -18,7 +22,7 @@ export async function GET(req: NextRequest) {
 
   if (errorParam || !code || !state) {
     return NextResponse.redirect(
-      new URL(`/dashboard/pagos?error=${encodeURIComponent(errorParam ?? "missing_code")}`, req.url),
+      new URL(`/dashboard/pagos?error=${encodeURIComponent(errorParam ?? "missing_code")}`, BASE),
     );
   }
 
@@ -26,14 +30,14 @@ export async function GET(req: NextRequest) {
   // final, lo autorizado va a una cuenta adicional (ver /start).
   const [quien, modo] = state.split(".");
   if (quien !== session.user.id) {
-    return NextResponse.redirect(new URL(`/dashboard/pagos?error=state_mismatch`, req.url));
+    return NextResponse.redirect(new URL(`/dashboard/pagos?error=state_mismatch`, BASE));
   }
   const comoAdicional = modo === "extra";
-  const ir = (q: string) => NextResponse.redirect(new URL(`/dashboard/pagos?${q}`, req.url));
+  const ir = (q: string) => NextResponse.redirect(new URL(`/dashboard/pagos?${q}`, BASE));
 
   // Must match exactly what we sent to MP in /start (and what's registered in
   // the MP panel). Using req.url here would give localhost behind the proxy.
-  const base = env.NEXT_PUBLIC_BASE_URL.replace(/\/$/, "");
+  const base = BASE;
   const redirectUri = `${base}/api/mp/oauth/callback`;
 
   try {
@@ -45,7 +49,7 @@ export async function GET(req: NextRequest) {
         cuentasMp: { select: { id: true, mpUserId: true } },
       },
     });
-    if (!yo) return NextResponse.redirect(new URL("/login", req.url));
+    if (!yo) return NextResponse.redirect(new URL("/login", BASE));
     if (comoAdicional && !yo.mpMulticuenta && yo.cuentasMp.length === 0) return ir("error=sin_permiso");
 
     const tokens = await exchangeOAuthCode({ code, redirectUri });
@@ -112,7 +116,7 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     console.error("[mp callback] failed:", err);
     return NextResponse.redirect(
-      new URL(`/dashboard/pagos?error=oauth_failed`, req.url),
+      new URL(`/dashboard/pagos?error=oauth_failed`, BASE),
     );
   }
 }
