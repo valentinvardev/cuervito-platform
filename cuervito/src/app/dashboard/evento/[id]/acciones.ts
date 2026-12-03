@@ -13,6 +13,7 @@ import {
 } from "~/app/dashboard/_nucleo";
 import { puedeEditarEvento } from "~/server/acceso-evento";
 import { auth } from "~/server/auth";
+import { cuentaElegida } from "~/server/cuentas-mp";
 import { empujarAvisosPublicados } from "~/server/correos/enviar";
 import { db } from "~/server/db";
 
@@ -58,6 +59,37 @@ export async function guardarPrecioAction(
   busUserDashboardCache(ev.ownerId);
   revalidatePath(`/dashboard/evento/${eventId}`);
   revalidatePath(`/dashboard/events/${eventId}`);
+
+  return { guardado: true };
+}
+
+/**
+ * En qué cuenta de Mercado Pago cobra el evento, de acá en adelante.
+ *
+ * Las cuentas son las del DUEÑO del evento, lo cambie él o un admin: se valida
+ * contra las que el dueño puede elegir (permiso mpMulticuenta incluido). Las
+ * ventas ya hechas no se tocan: cada una guardó en qué cuenta se cobró.
+ */
+export async function guardarCuentaMpAction(
+  eventId: string,
+  valor: string,
+): Promise<{ error?: string; guardado?: boolean }> {
+  const session = await auth();
+  if (!session?.user?.id) return { error: "Iniciá sesión de nuevo." };
+
+  const ev = await db.event.findUnique({
+    where: { id: eventId },
+    select: { ownerId: true },
+  });
+  if (!ev || !puedeEditarEvento(ev.ownerId, session.user)) return { error: "Evento no encontrado." };
+
+  const cuenta = await cuentaElegida(ev.ownerId, valor);
+  if (!cuenta.ok) return { error: "Esa cuenta de Mercado Pago ya no está disponible." };
+
+  await db.event.update({ where: { id: eventId }, data: { cuentaMpId: cuenta.cuentaMpId } });
+
+  revalidatePath(`/dashboard/evento/${eventId}`);
+  revalidatePath("/dashboard/pagos");
 
   return { guardado: true };
 }

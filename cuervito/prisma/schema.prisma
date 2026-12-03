@@ -111,6 +111,17 @@ model User {
     mpLiveMode       Boolean   @default(false)
     mpConnectedAt    DateTime?
 
+    /** Puede conectar más de una cuenta de Mercado Pago y elegir, evento por
+     *  evento, en cuál cobra. La de arriba sigue siendo la principal: es la
+     *  que usa todo evento que no eligió otra. Las demás viven en CuentaMp.
+     *
+     *  Es un permiso y no una opción de todos porque cada cuenta conectada es
+     *  una credencial más que vence, que hay que renovar y que puede dejar a
+     *  una tienda sin cobrar. Lo prende un admin desde /admin/users/[id].
+     *  Sacarlo no mueve nada: los eventos que ya cobran en una cuenta
+     *  adicional siguen cobrando ahí; sólo deja de poder elegirse. */
+    mpMulticuenta    Boolean   @default(false)
+
     /** Modo de prueba por vendedor: cuando está en true, los checkouts
      *  de SUS eventos saltean Mercado Pago y la venta se marca PAID
      *  directo, para poder testear el flujo post-pago end to end.
@@ -185,6 +196,42 @@ model User {
     portfolios        Portfolio[]
     conversacion      Conversacion?
     mensajesChat      MensajeChat[]
+    cuentasMp         CuentaMp[]
+}
+
+/// Una cuenta de Mercado Pago ADICIONAL de un fotógrafo. La principal no está
+/// acá: son las columnas mp* de User, que es donde estuvo siempre y de donde
+/// la leen el alta, el panel y las campañas. Un evento con cuentaMpId cobra en
+/// la fila que señala; con null, en la principal.
+///
+/// Los mismos campos que la principal, y el mismo ciclo: la credencial vence a
+/// los 180 días y la renuevan mp-token.ts y el vigía.
+model CuentaMp {
+    id     String @id @default(cuid())
+    userId String
+    user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    /// Cómo la llama el fotógrafo. Nace con el apodo que da Mercado Pago.
+    alias   String
+    /// El mail de la cuenta en Mercado Pago, para reconocerla. Puede no venir.
+    mpEmail String?
+
+    mpUserId         BigInt
+    mpAccessToken    String    @db.Text
+    mpRefreshToken   String?   @db.Text
+    mpPublicKey      String?
+    mpTokenExpiresAt DateTime?
+    mpLiveMode       Boolean   @default(false)
+    connectedAt      DateTime  @default(now())
+
+    events Event[]
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    /// Una cuenta de Mercado Pago, una sola fila por fotógrafo: autorizarla de
+    /// nuevo renueva la credencial de la que ya estaba, no agrega otra.
+    @@unique([userId, mpUserId])
 }
 
 // =============================================================================
@@ -394,6 +441,13 @@ model Event {
     /// fotógrafo en Mi página (User.storefrontSweep). Nombres: src/lib/barrido.ts.
     sweep String?
 
+    /// En qué cuenta de Mercado Pago cobra este evento. Null = la principal
+    /// del dueño (las columnas mp* de User), que es lo de todos los eventos de
+    /// antes y de toda cuenta sin el permiso mpMulticuenta. SetNull es sólo la
+    /// red: el panel no deja quitar una cuenta con eventos que cobran en ella.
+    cuentaMpId String?
+    cuentaMp   CuentaMp? @relation(fields: [cuentaMpId], references: [id], onDelete: SetNull)
+
     // AWS Rekognition collection for this event (created on first photo)
     rekCollectionId String?
 
@@ -419,6 +473,7 @@ model Event {
     @@index([ownerId, status])
     @@index([canonicalEventId])
     @@index([eventDate])
+    @@index([cuentaMpId])
 }
 
 // =============================================================================
@@ -683,6 +738,11 @@ model Sale {
     mpPreferenceId String?
     mpPaymentId    String?
     mpOrderId      String?
+    /// El user_id de Mercado Pago de la cuenta en la que se cobró. Se congela
+    /// al iniciar el pago: el evento puede cambiar de cuenta después, y la
+    /// venta tiene que seguir diciendo adónde fue la plata. Null en las ventas
+    /// de antes y en las que no pasaron por Mercado Pago.
+    mpCollectorId  BigInt?
 
     status SaleStatus @default(PENDING)
 

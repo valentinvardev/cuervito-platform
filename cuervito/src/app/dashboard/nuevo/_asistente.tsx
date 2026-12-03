@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 
+import { CUENTA_PRINCIPAL, type OpcionCuenta } from "~/lib/cuentas-mp";
 import { DISCIPLINAS } from "~/lib/disciplinas";
 
 import { Desplegable } from "../_components/desplegable";
@@ -45,7 +46,13 @@ function conPuntos(digitos: string) {
  * valores razonables: quien quiera terminar rápido aprieta Seguir dos veces y
  * el evento queda con reconocimiento y a $1.800.
  */
-export function Asistente() {
+export function Asistente({
+  cuentasMp,
+}: {
+  /** Las cuentas de Mercado Pago entre las que puede elegir. Null cuando no
+   *  hay nada que elegir, que es el caso de casi todos: no se muestra nada. */
+  cuentasMp: OpcionCuenta[] | null;
+}) {
   const router = useRouter();
   const [paso, setPaso] = useState(1);
 
@@ -55,6 +62,7 @@ export function Asistente() {
   const [disciplina, setDisciplina] = useState("");
   const [reconocimiento, setReconocimiento] = useState(true);
   const [precio, setPrecio] = useState(String(PRECIO_INICIAL));
+  const [cuentaMp, setCuentaMp] = useState(CUENTA_PRINCIPAL);
 
   const [portada, setPortada] = useState<File | null>(null);
   const [previaPortada, setPreviaPortada] = useState<string | null>(null);
@@ -109,6 +117,7 @@ export function Asistente() {
       eventDate: fecha || undefined,
       recognition: reconocimiento,
       pricePerPhoto: n,
+      cuentaMp: cuentasMp ? cuentaMp : undefined,
     });
 
     if (r.error ?? !r.id) {
@@ -441,6 +450,28 @@ export function Asistente() {
               </div>
             </div>
 
+            {cuentasMp && (
+              <div className="card blq">
+                <h2>Dónde cobrás</h2>
+                <p className="ayuda">
+                  La cuenta de Mercado Pago a la que va la plata de las ventas de este evento. La
+                  podés cambiar después, desde Precio.
+                </p>
+                <div className="blq-b">
+                  <div className="campo">
+                    <label htmlFor="cuenta-mp">Cuenta de Mercado Pago</label>
+                    <Desplegable
+                      id="cuenta-mp"
+                      opciones={cuentasMp}
+                      valor={cuentaMp}
+                      alCambiar={setCuentaMp}
+                      permiteVacio={false}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* La comisión traducida a la unidad en la que el fotógrafo piensa:
                 cuánto le queda de cada foto vendida. */}
             <div className="queda">
@@ -550,6 +581,12 @@ export function Asistente() {
               <dt>Una foto</dt>
               <dd>${precioOk ? n.toLocaleString("es-AR") : "—"}</dd>
             </div>
+            {cuentasMp && (
+              <div className="rs">
+                <dt>Cobra en</dt>
+                <dd>{cuentasMp.find((c) => c.valor === cuentaMp)?.texto ?? "Cuenta principal"}</dd>
+              </div>
+            )}
           </dl>
         </div>
       </aside>

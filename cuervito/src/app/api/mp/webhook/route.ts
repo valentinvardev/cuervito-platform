@@ -32,6 +32,8 @@ async function sendDeliveryEmailForSale(saleId: string): Promise<void> {
  */
 
 type Notification = {
+  /** El user_id de Mercado Pago de la cuenta que cobró. */
+  user_id?: string | number;
   type?: string;
   action?: string;
   data?: { id?: string | number };
@@ -43,7 +45,17 @@ function downloadToken(): string {
   return randomBytes(24).toString("hex");
 }
 
-async function handlePayment(paymentId: string) {
+/** Una credencial con la que probar a leer el pago: la principal de un
+ *  fotógrafo (cuentaId null) o una de sus adicionales. */
+type Candidata = {
+  userId: string;
+  cuentaId: string | null;
+  mpUserId: bigint | null;
+  token: string | null;
+  venceAt: Date | null;
+};
+
+async function handlePayment(paymentId: string, cobrador: string | null) {
   // We need *some* seller access token to fetch the payment. The Sale row
   // tells us which seller owns it via external_reference, but we don't know
   // that yet — so iterate: try recent PENDING sales with mpPaymentId == null
@@ -58,12 +70,44 @@ async function handlePayment(paymentId: string) {
 
   // Try every recently active seller (small N in dev). For prod we should
   // pre-index by user_id from the webhook payload itself.
-  const sellers = await db.user.findMany({
-    where: { mpAccessToken: { not: null } },
-    select: { id: true, mpAccessToken: true, mpTokenExpiresAt: true },
-    take: 50,
-    orderBy: { mpConnectedAt: "desc" },
-  });
+  const [principales, adicionales] = await Promise.all([
+    db.user.findMany({
+      where: { mpAccessToken: { not: null } },
+      select: { id: true, mpUserId: true, mpAccessToken: true, mpTokenExpiresAt: true },
+      take: 50,
+      orderBy: { mpConnectedAt: "desc" },
+    }),
+    // Las cuentas adicionales cobran con su propia credencial: un pago hecho
+    // en una de ellas no lo puede leer la principal de su dueño.
+    db.cuentaMp.findMany({
+      select: { id: true, userId: true, mpUserId: true, mpAccessToken: true, mpTokenExpiresAt: true },
+      take: 50,
+      orderBy: { connectedAt: "desc" },
+    }),
+  ]);
+  const sellers: Candidata[] = [
+    ...principales.map((u) => ({
+      userId: u.id,
+      cuentaId: null,
+      mpUserId: u.mpUserId,
+      token: u.mpAccessToken,
+      venceAt: u.mpTokenExpiresAt,
+    })),
+    ...adicionales.map((c) => ({
+      userId: c.userId,
+      cuentaId: c.id,
+      mpUserId: c.mpUserId,
+      token: c.mpAccessToken,
+      venceAt: c.mpTokenExpiresAt,
+    })),
+  ];
+  /* La notificación suele traer el user_id de quien cobró. Si coincide con una
+     cuenta conectada, se prueba primero: es la que va a poder leer el pago. Es
+     sólo el orden; si no viene o no coincide, se prueban todas como siempre. */
+  if (cobrador) {
+    const suya = (s: Candidata) => (s.mpUserId !== null && String(s.mpUserId) === cobrador ? 0 : 1);
+    sellers.sort((a, b) => suya(a) - suya(b));
+  }
   if (sellers.length === 0) {
     console.warn("[mp webhook] no sellers connected, dropping payment", paymentId);
     return;
@@ -73,14 +117,14 @@ async function handlePayment(paymentId: string) {
   // theirs MP returns 401/404 — try the next.
   let payment: Awaited<ReturnType<typeof fetchPayment>> | null = null;
   for (const s of sellers) {
-    if (!s.mpAccessToken) continue;
+    if (!s.token) continue;
     /* Una credencial vencida no identifica a nadie: Mercado Pago contesta 401
        igual que si el pago fuera de otro vendedor, y el pago de ESE vendedor
        quedaría sin leer para siempre. Se renueva antes de probar (mp-token.ts);
        si no se puede, se saltea. */
-    const token = vencida(s.mpTokenExpiresAt)
-      ? await tokenDeVendedor(s.id).catch(() => null)
-      : s.mpAccessToken;
+    const token = vencida(s.venceAt)
+      ? await tokenDeVendedor(s.userId, { cuentaId: s.cuentaId }).catch(() => null)
+      : s.token;
     if (!token) continue;
     try {
       payment = await fetchPayment({ paymentId, sellerAccessToken: token });
@@ -264,7 +308,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    await handlePayment(paymentId);
+    await handlePayment(paymentId, body.user_id != null ? String(body.user_id) : null);
   } catch (err) {
     console.error("[mp webhook] handlePayment failed:", err);
   }

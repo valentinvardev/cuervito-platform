@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 
+import { CUENTA_PRINCIPAL, type OpcionCuenta } from "~/lib/cuentas-mp";
 import { DISCIPLINAS } from "~/lib/disciplinas";
 import {
   FILTROS,
@@ -37,6 +38,7 @@ import { Fecha } from "../../_components/fecha";
 import {
   borrarEventoAction,
   guardarBarridoAction,
+  guardarCuentaMpAction,
   guardarDatosAction,
   guardarPrecioAction,
   publicarAction,
@@ -111,6 +113,13 @@ export function Pantalla({
     /** Si esta cuenta tiene el permiso de regalar fotos. Decide qué significa
      *  poner el precio en cero, que son dos cosas opuestas. */
     puedeRegalar: boolean;
+    /** Las cuentas de Mercado Pago del dueño entre las que se puede elegir
+     *  dónde cobra el evento. Null o ausente: no hay nada que elegir. */
+    cuentasMp?: OpcionCuenta[] | null;
+    /** La elegida hoy: el id de una adicional, o CUENTA_PRINCIPAL. */
+    cuentaMp?: string;
+    /** El nombre de la adicional en la que cobra, si cobra en una. */
+    cuentaMpNombre?: string | null;
     comision: number;
     reconocimiento: boolean;
     leeDorsales: boolean;
@@ -1057,6 +1066,15 @@ export function Pantalla({
               puedeRegalar={evento.puedeRegalar}
             />
 
+            {(evento.cuentasMp ?? evento.cuentaMpNombre) && (
+              <DondeCobra
+                eventoId={evento.id}
+                opciones={evento.cuentasMp ?? null}
+                inicial={evento.cuentaMp ?? CUENTA_PRINCIPAL}
+                nombre={evento.cuentaMpNombre ?? null}
+              />
+            )}
+
             {!comoAdmin && <Descuentos eventId={evento.id} precio={evento.precio} />}
 
             <Proteccion eventoId={evento.id} inicial={evento.barrido} heredado={evento.barridoHeredado} />
@@ -1603,6 +1621,78 @@ function Precio({
           )}
         </div>
 
+        {aviso && (
+          <div style={{ fontSize: 13, color: error ? "var(--bad)" : "var(--ok)" }}>{aviso}</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * En qué cuenta de Mercado Pago cobra este evento.
+ *
+ * Sólo aparece para quien tiene más de una cuenta conectada (permiso
+ * mpMulticuenta). Se guarda al elegir, optimista, como el barrido: es un solo
+ * dato y un botón de Guardar al lado sería un paso de más.
+ *
+ * Sin opciones pero con nombre es el caso de quien eligió una cuenta adicional
+ * y después perdió el permiso: el evento sigue cobrando ahí, y eso se dice
+ * aunque ya no se pueda cambiar.
+ */
+function DondeCobra({
+  eventoId,
+  opciones,
+  inicial,
+  nombre,
+}: {
+  eventoId: string;
+  opciones: OpcionCuenta[] | null;
+  inicial: string;
+  nombre: string | null;
+}) {
+  const [valor, setValor] = useState(inicial);
+  const [, empezar] = useTransition();
+  const [aviso, setAviso] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+
+  function elegir(nuevo: string) {
+    if (nuevo === valor) return;
+    const antes = valor;
+    setValor(nuevo);
+    empezar(async () => {
+      const r = await guardarCuentaMpAction(eventoId, nuevo);
+      setError(Boolean(r.error));
+      setAviso(r.error ?? "Guardado");
+      if (r.error) setValor(antes);
+      setTimeout(() => setAviso(null), 2400);
+    });
+  }
+
+  return (
+    <div className="card blq">
+      <h2>Dónde cobrás</h2>
+      <p className="ayuda">
+        La cuenta de Mercado Pago a la que va la plata de las ventas de este evento. El cambio rige
+        de acá en adelante; lo ya vendido quedó en la cuenta en la que se cobró.
+      </p>
+      <div className="blq-b">
+        {opciones ? (
+          <div className="campo">
+            <label htmlFor="cuenta-mp">Cuenta de Mercado Pago</label>
+            <Desplegable
+              id="cuenta-mp"
+              opciones={opciones}
+              valor={valor}
+              alCambiar={elegir}
+              permiteVacio={false}
+            />
+          </div>
+        ) : (
+          <div className="cuenta-p">
+            Este evento cobra en tu cuenta adicional <b>{nombre}</b>.
+          </div>
+        )}
         {aviso && (
           <div style={{ fontSize: 13, color: error ? "var(--bad)" : "var(--ok)" }}>{aviso}</div>
         )}

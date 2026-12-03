@@ -4,7 +4,9 @@ import { env } from "~/env";
 import { accesoEvento } from "~/server/acceso-evento";
 import { dondeApartadaPreview } from "~/server/cola-fotos";
 import { db } from "~/server/db";
+import { SELECT_COBRO, armarOpciones, etiquetaCuenta } from "~/server/cuentas-mp";
 import { cuentasDelPanel, paginaDelPanel } from "~/server/fotos-panel";
+import { CUENTA_PRINCIPAL } from "~/lib/cuentas-mp";
 import { sanearDorsal } from "~/lib/fotos-panel";
 import { puedeUsarHistorias } from "~/server/historias/acceso";
 import { resolveMediaUrl } from "~/server/media";
@@ -57,11 +59,15 @@ export default async function V2Evento({
       recognition: true,
       bibDetection: true,
       sweep: true,
+      // En qué cuenta de Mercado Pago cobra. Null = la principal del dueño.
+      cuentaMp: { select: { id: true, alias: true, mpEmail: true } },
       ownerId: true,
       // Si esta cuenta puede regalar. Es lo que decide qué significa poner el
       // precio en cero: entregar gratis, o dejar el evento sin poder cobrarse.
       // El nombre y la dirección, para cuando lo abre otro que no es el dueño.
-      owner: { select: { giftEnabled: true, name: true, slug: true, storefrontSweep: true } },
+      owner: {
+        select: { giftEnabled: true, name: true, slug: true, storefrontSweep: true, ...SELECT_COBRO },
+      },
       sales: { where: { status: "PAID" }, select: { sellerNetCents: true } },
       collaborators: {
         orderBy: { invitedAt: "asc" },
@@ -82,6 +88,9 @@ export default async function V2Evento({
   const comoAdmin = acceso.rol === "admin" ? (e.owner.name ?? "otro fotógrafo") : null;
   const comoColaborador = acceso.rol === "colaborador" ? (e.owner.name ?? "otro fotógrafo") : null;
   const puedeRegalar = e.owner.giftEnabled;
+  // Las cuentas del DUEÑO entre las que se puede elegir; null si no hay nada
+  // que elegir. Al colaborador no le toca: no ve la solapa de Precio.
+  const cuentasMp = comoColaborador ? null : armarOpciones(e.owner);
   // Para el modal de "subí una a tu historia" al terminar de subir. Es del
   // dueño: las historias son de su página, no de la de quien colabora.
   const historias =
@@ -232,6 +241,11 @@ export default async function V2Evento({
         // tienen en null y siguen con la global.
         comision: e.platformFeePct !== null ? Number(e.platformFeePct) : env.PLATFORM_FEE_PERCENT,
         puedeRegalar,
+        cuentasMp,
+        cuentaMp: e.cuentaMp?.id ?? CUENTA_PRINCIPAL,
+        // Para cuando cobra en una adicional pero ya no se puede elegir (le
+        // sacaron el permiso): se muestra dónde cobra, sin desplegable.
+        cuentaMpNombre: e.cuentaMp && !comoColaborador ? etiquetaCuenta(e.cuentaMp) : null,
         reconocimiento: e.recognition,
         leeDorsales: e.bibDetection,
         barrido: barridoDe(e.sweep, e.owner.storefrontSweep) !== "apagado",

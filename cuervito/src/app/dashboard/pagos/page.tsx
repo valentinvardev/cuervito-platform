@@ -1,14 +1,73 @@
 import Link from "next/link";
-import { CircleCheck, Info, TriangleAlert } from "lucide-react";
+import { CircleCheck, Info, Plus, TriangleAlert } from "lucide-react";
 
 import { db } from "~/server/db";
 
 import { pesos, sesionPanel } from "../_components/sesion";
+import { quitarCuentaMpAction, renombrarCuentaMpAction } from "./acciones";
 
 export const dynamic = "force-dynamic";
 
-export default async function V2Pagos() {
+/* Lo que vuelve del OAuth de Mercado Pago y de las acciones de esta pantalla,
+   dicho en castellano. Hasta ahora esos ?error= llegaban y nadie los leía. */
+const AVISOS: Record<string, { malo: boolean; texto: string }> = {
+  "connected:1": { malo: false, texto: "Mercado Pago quedó conectado." },
+  "connected:adicional": {
+    malo: false,
+    texto: "La cuenta quedó conectada. Ya la podés elegir en tus eventos.",
+  },
+  "aviso:ya_adicional": {
+    malo: false,
+    texto:
+      "La cuenta que autorizaste ya la tenías como adicional: le renovamos la conexión y tu cuenta principal no cambió.",
+  },
+  "aviso:cuenta_quitada": { malo: false, texto: "Cuenta quitada." },
+  "error:misma_cuenta": {
+    malo: true,
+    texto:
+      "Mercado Pago autorizó tu cuenta principal, no una distinta: autoriza la que tengas abierta en este navegador. Entrá a mercadopago.com.ar, cambiá a la otra cuenta y volvé a tocar «Conectar otra cuenta».",
+  },
+  "error:cuenta_en_uso": {
+    malo: true,
+    texto:
+      "Esa cuenta tiene eventos que cobran en ella. Elegiles otra cuenta desde Precio, en cada evento, y después quitala.",
+  },
+  "error:sin_permiso": {
+    malo: true,
+    texto: "Tu cuenta no tiene habilitado conectar más de un Mercado Pago. Escribinos y lo vemos.",
+  },
+};
+const FALLO_GENERICO = { malo: true, texto: "No se pudo conectar Mercado Pago. Probá de nuevo." };
+
+export default async function V2Pagos(props: {
+  searchParams: Promise<{ connected?: string; aviso?: string; error?: string }>;
+}) {
   const { userId, yo } = await sesionPanel();
+  const sp = await props.searchParams;
+  const aviso = sp.error
+    ? (AVISOS[`error:${sp.error}`] ?? FALLO_GENERICO)
+    : sp.aviso
+      ? (AVISOS[`aviso:${sp.aviso}`] ?? null)
+      : sp.connected
+        ? (AVISOS[`connected:${sp.connected}`] ?? null)
+        : null;
+
+  /* Las cuentas adicionales. Se muestran aunque ya no tenga el permiso: si
+     hay eventos cobrando en una, tiene que poder verla, reconectarla y
+     quitarla. Lo que da el permiso es sumar otra. */
+  const adicionales = await db.cuentaMp.findMany({
+    where: { userId },
+    orderBy: { connectedAt: "asc" },
+    select: {
+      id: true,
+      alias: true,
+      mpEmail: true,
+      connectedAt: true,
+      mpTokenExpiresAt: true,
+      _count: { select: { events: true } },
+    },
+  });
+  const multicuenta = !!yo?.mpMulticuenta;
 
   const desdeMes = new Date();
   desdeMes.setDate(1);
@@ -40,6 +99,13 @@ export default async function V2Pagos() {
           </div>
         </div>
 
+        {aviso && (
+          <div className="porque" role="status">
+            {aviso.malo ? <TriangleAlert /> : <CircleCheck />}
+            <span>{aviso.texto}</span>
+          </div>
+        )}
+
         {/* La cuenta conectada abre la pantalla. Antes acá iba un "te va a
             entrar el lunes 18", que describía un saldo pendiente nuestro que
             no existe: con el reparto de Mercado Pago la plata cae en la cuenta
@@ -61,6 +127,11 @@ export default async function V2Pagos() {
               </span>
             )}
           </div>
+          {(multicuenta || adicionales.length > 0) && (
+            <div className="ec-nota" style={{ marginTop: "var(--s-3)" }}>
+              Cuenta principal: acá cobran todos los eventos que no eligieron otra.
+            </div>
+          )}
 
           <dl className="metodo-d">
             <div>
@@ -118,7 +189,7 @@ export default async function V2Pagos() {
               «Volver a conectar»: es la misma pantalla de Mercado Pago de la primera vez.
             </span>
           </div>
-        ) : (
+        ) : multicuenta || adicionales.length > 0 ? null : (
           /* Decirlo evita que el fotógrafo busque una segunda opción que no
              existe y crea que le falta configurar algo. */
           <div className="porque">
@@ -126,6 +197,122 @@ export default async function V2Pagos() {
             <span>
               Hoy Mercado Pago es el único método. Es el que usa el atleta para pagar y el que te
               deposita a vos, así que no hay una segunda cuenta que conectar.
+            </span>
+          </div>
+        )}
+
+        {/* ── Cuentas adicionales ── */}
+        {adicionales.map((c) => {
+          const cVencida = !!c.mpTokenExpiresAt && c.mpTokenExpiresAt.getTime() <= Date.now();
+          const enUso = c._count.events;
+          return (
+            <section className="metodo" key={c.id}>
+              <div className="metodo-h">
+                <div className="mp-t">
+                  <b>{c.alias}</b>
+                  <span>{c.mpEmail ?? "Cuenta adicional de Mercado Pago"}</span>
+                </div>
+                {cVencida ? (
+                  <span className="pill bad">
+                    <i /> Vencida
+                  </span>
+                ) : (
+                  <span className="pill live">
+                    <i /> Conectada
+                  </span>
+                )}
+              </div>
+
+              <dl className="metodo-d">
+                <div>
+                  <dt>Cobran acá</dt>
+                  <dd>
+                    {enUso === 0
+                      ? "Ningún evento todavía"
+                      : `${enUso} ${enUso === 1 ? "evento" : "eventos"}`}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Conectada</dt>
+                  <dd>
+                    {c.connectedAt.toLocaleDateString("es-AR", {
+                      day: "numeric",
+                      month: "long",
+                      year: "numeric",
+                    })}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Nombre</dt>
+                  <dd style={{ overflow: "visible" }}>
+                    <form action={renombrarCuentaMpAction} style={{ display: "flex", gap: 6 }}>
+                      <input type="hidden" name="id" value={c.id} />
+                      <input
+                        className="inp"
+                        name="alias"
+                        defaultValue={c.alias}
+                        maxLength={60}
+                        required
+                        aria-label="Nombre de la cuenta"
+                        style={{ minWidth: 0 }}
+                      />
+                      <button type="submit" className="btn btn-ghost btn-sm">
+                        Guardar
+                      </button>
+                    </form>
+                  </dd>
+                </div>
+              </dl>
+
+              {cVencida && (
+                <div className="ec-nota" style={{ marginTop: "var(--s-4)", color: "var(--bad-txt)" }}>
+                  La autorización de esta cuenta venció:{" "}
+                  {enUso > 0 ? "los eventos que cobran acá no pueden vender" : "no va a poder cobrar"}{" "}
+                  hasta que la vuelvas a conectar. Entrá a Mercado Pago con esta cuenta antes de tocar el
+                  botón.
+                </div>
+              )}
+
+              <div className="metodo-f">
+                <Link
+                  href="/api/mp/oauth/start?cuenta=nueva"
+                  className={`btn btn-sm ${cVencida ? "btn-accent" : "btn-ghost"}`}
+                >
+                  Volver a conectar
+                </Link>
+                {enUso === 0 ? (
+                  <form action={quitarCuentaMpAction} style={{ marginLeft: "auto" }}>
+                    <input type="hidden" name="id" value={c.id} />
+                    <button type="submit" className="btn btn-ghost btn-sm">
+                      Quitar
+                    </button>
+                  </form>
+                ) : (
+                  <span className="ec-nota" style={{ marginLeft: "auto" }}>
+                    Para quitarla, primero elegiles otra cuenta a sus eventos.
+                  </span>
+                )}
+              </div>
+            </section>
+          );
+        })}
+
+        {multicuenta && (
+          <div className="porque">
+            <Info />
+            <span>
+              <b>Podés cobrar en más de una cuenta de Mercado Pago.</b> Conectá las que necesites y
+              elegí en cada evento, desde Precio, en cuál cobra. Mercado Pago autoriza la cuenta que
+              tengas abierta en este navegador: antes de conectar otra, entrá a mercadopago.com.ar y
+              cambiá a esa cuenta.
+              <br />
+              <Link
+                href="/api/mp/oauth/start?cuenta=nueva"
+                className="btn btn-ghost btn-sm"
+                style={{ marginTop: "var(--s-3)" }}
+              >
+                <Plus /> Conectar otra cuenta
+              </Link>
             </span>
           </div>
         )}

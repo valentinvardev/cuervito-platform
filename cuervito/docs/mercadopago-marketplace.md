@@ -286,6 +286,30 @@ CVV: cualquier 3 dígitos · Vencimiento: cualquier fecha futura · DNI: `123456
 
 ---
 
+## 13. Más de una cuenta por fotógrafo
+
+Por defecto cada fotógrafo cobra en una sola cuenta: la principal, que son las
+columnas `mp*` de `User`. Con el permiso `User.mpMulticuenta` (lo prende un
+admin en `/admin/users/[id]`) puede conectar cuentas adicionales desde
+Métodos de pago y elegir, al crear el evento o después desde su solapa Precio,
+en cuál cobra cada uno.
+
+- Las adicionales viven en `CuentaMp`, una fila por cuenta, con su propia
+  credencial. `Event.cuentaMpId` señala la elegida; `null` es la principal.
+- Se conectan con el mismo OAuth, entrando por
+  `/api/mp/oauth/start?cuenta=nueva`. Qué cuenta se autoriza lo decide la
+  sesión de Mercado Pago abierta en el navegador, no nuestro botón: el
+  callback guarda la credencial donde ya viva esa cuenta (principal o
+  adicional) y sólo crea una fila nueva si es una cuenta que no estaba.
+- El checkout pide la credencial con `tokenDeVendedor(ownerId, { cuentaId })`
+  y anota en `Sale.mpCollectorId` en qué cuenta se cobró. El webhook prueba
+  también las credenciales adicionales, empezando por la del `user_id` que
+  trae la notificación.
+- El vigía (`vigia-pagos.ts`) renueva las adicionales igual que las
+  principales; avisa sólo de las que tienen eventos cobrando en ellas.
+- Sacar el permiso no mueve nada: los eventos que ya cobran en una adicional
+  siguen ahí. Una cuenta con eventos no se puede quitar hasta elegirles otra.
+
 ## Referencias
 
 - Docs oficial Marketplace: https://www.mercadopago.com.ar/developers/es/docs/marketplace/landing

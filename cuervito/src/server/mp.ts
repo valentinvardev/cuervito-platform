@@ -269,3 +269,27 @@ export async function fetchPayment(opts: {
     feeAmount,
   };
 }
+
+/**
+ * De quién es una credencial: el apodo y el mail de la cuenta de Mercado Pago.
+ *
+ * Sólo para mostrarle al fotógrafo cuál de sus cuentas conectó. Si Mercado
+ * Pago no contesta, la conexión sigue adelante sin estos datos: se devuelve
+ * null y no se lanza.
+ */
+export async function fetchMpUser(
+  accessToken: string,
+): Promise<{ nickname: string | null; email: string | null } | null> {
+  try {
+    const res = await fetch(`${MP_API}/users/me`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { nickname?: string | null; email?: string | null };
+    // Un texto vacío cuenta como que no vino.
+    const dato = (v?: string | null) => (v?.trim() ? v.trim() : null);
+    return { nickname: dato(data.nickname), email: dato(data.email) };
+  } catch {
+    return null;
+  }
+}

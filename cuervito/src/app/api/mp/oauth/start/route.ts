@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { env } from "~/env";
 import { auth } from "~/server/auth";
+import { db } from "~/server/db";
 import { buildOAuthUrl, isMpConfigured } from "~/server/mp";
 
 export async function GET(req: NextRequest) {
@@ -20,6 +21,23 @@ export async function GET(req: NextRequest) {
   // the nginx proxy, but MP needs the exact URI we registered in their panel.
   const base = env.NEXT_PUBLIC_BASE_URL.replace(/\/$/, "");
   const redirectUri = `${base}/api/mp/oauth/callback`;
-  const url = buildOAuthUrl({ state: session.user.id, redirectUri });
+
+  /* ?cuenta=nueva: lo que se autorice va a una cuenta ADICIONAL y no pisa la
+     principal. Viaja en el state, que Mercado Pago devuelve tal cual al
+     callback. Sólo para quien tiene el permiso o ya tiene alguna adicional
+     (que puede necesitar volver a conectarla aunque le hayan sacado el
+     permiso); el callback lo vuelve a mirar. */
+  const adicional = new URL(req.url).searchParams.get("cuenta") === "nueva";
+  if (adicional) {
+    const yo = await db.user.findUnique({
+      where: { id: session.user.id },
+      select: { mpMulticuenta: true, _count: { select: { cuentasMp: true } } },
+    });
+    if (!yo?.mpMulticuenta && !yo?._count.cuentasMp) {
+      return NextResponse.redirect(new URL("/dashboard/pagos?error=sin_permiso", req.url));
+    }
+  }
+  const state = adicional ? `${session.user.id}.extra` : session.user.id;
+  const url = buildOAuthUrl({ state, redirectUri });
   return NextResponse.redirect(url);
 }

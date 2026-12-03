@@ -22,7 +22,17 @@ import { MpApiError, refreshAccessToken } from "~/server/mp";
  * hace falta en el momento; y el vigía (vigia-pagos.ts), que renueva de
  * antemano las que están por vencer para que el checkout casi nunca tenga que
  * hacerlo él.
+ *
+ * Una credencial vive en uno de dos lugares: la principal de cada fotógrafo,
+ * en las columnas mp* de User, y las adicionales —de quien tiene el permiso
+ * mpMulticuenta—, una por fila en CuentaMp. Todo lo de acá vale igual para las
+ * dos; lo único que cambia es qué fila se lee y cuál se pisa (`Lugar`).
  */
+
+/** Dónde vive una credencial. Sin cuentaId, es la principal del fotógrafo. */
+export type Lugar = { userId: string; cuentaId?: string | null };
+
+const clave = (l: Lugar) => (l.cuentaId ? `cuenta:${l.cuentaId}` : l.userId);
 
 /** Con cuánta anticipación se renueva. Mercado Pago da 180 días; renovar a los
  *  165 deja dos semanas de intentos antes de que de verdad deje de cobrar. */
@@ -44,9 +54,10 @@ export class MpSinCredencial extends Error {
     public readonly motivo: "sin-conectar" | "vencida",
     public readonly userId: string,
     public readonly detalle?: string,
+    public readonly cuentaId?: string | null,
   ) {
     super(
-      `Mercado Pago sin credencial para ${userId}: ${motivo}${detalle ? ` (${detalle})` : ""}`,
+      `Mercado Pago sin credencial para ${userId}${cuentaId ? ` (cuenta adicional ${cuentaId})` : ""}: ${motivo}${detalle ? ` (${detalle})` : ""}`,
     );
     this.name = "MpSinCredencial";
   }
@@ -62,56 +73,83 @@ export function vencida(venceAt: Date | null, ahora = Date.now()): boolean {
 
 const SELECT = { mpAccessToken: true, mpRefreshToken: true, mpTokenExpiresAt: true } as const;
 
+type Fila = { mpAccessToken: string | null; mpRefreshToken: string | null; mpTokenExpiresAt: Date | null };
 type Resultado = { token: string | null; r: Renovacion };
+
+/** La adicional se busca con su dueño: un id de cuenta ajeno no devuelve nada. */
+function leer(l: Lugar): Promise<Fila | null> {
+  return l.cuentaId
+    ? db.cuentaMp.findFirst({ where: { id: l.cuentaId, userId: l.userId }, select: SELECT })
+    : db.user.findUnique({ where: { id: l.userId }, select: SELECT });
+}
+
+/** Pisa el par sólo si la fila todavía tiene el refresh token que se gastó. */
+async function escribirSi(
+  l: Lugar,
+  refreshGastado: string,
+  data: { mpAccessToken: string; mpRefreshToken: string; mpTokenExpiresAt: Date },
+): Promise<number> {
+  const { count } = l.cuentaId
+    ? await db.cuentaMp.updateMany({
+        where: { id: l.cuentaId, userId: l.userId, mpRefreshToken: refreshGastado },
+        data,
+      })
+    : await db.user.updateMany({ where: { id: l.userId, mpRefreshToken: refreshGastado }, data });
+  return count;
+}
 
 /**
  * La credencial del vendedor, renovada si está por vencer (o si `forzar`).
+ * Con `cuentaId`, la de esa cuenta adicional suya; sin él, la principal.
  * Lanza MpSinCredencial cuando no hay con qué cobrar.
  */
 export async function tokenDeVendedor(
   userId: string,
-  opts: { forzar?: boolean } = {},
+  opts: { forzar?: boolean; cuentaId?: string | null } = {},
 ): Promise<string> {
-  const { token, r } = await credencial(userId, !!opts.forzar);
+  const { token, r } = await credencial({ userId, cuentaId: opts.cuentaId }, !!opts.forzar);
   if (token) return token;
   throw new MpSinCredencial(
     r.estado === "sin-conectar" ? "sin-conectar" : "vencida",
     userId,
     "detalle" in r ? r.detalle : undefined,
+    opts.cuentaId,
   );
 }
 
 /** Lo mismo, contado: para el vigía, que no cobra pero quiere saber qué pasó. */
-export async function renovarCredencial(userId: string, forzar = false): Promise<Renovacion> {
-  return (await credencial(userId, forzar)).r;
+export async function renovarCredencial(
+  userId: string,
+  forzar = false,
+  cuentaId?: string | null,
+): Promise<Renovacion> {
+  return (await credencial({ userId, cuentaId }, forzar)).r;
 }
 
-async function credencial(userId: string, forzar: boolean): Promise<Resultado> {
-  const u = await db.user.findUnique({ where: { id: userId }, select: SELECT });
+async function credencial(l: Lugar, forzar: boolean): Promise<Resultado> {
+  const u = await leer(l);
   if (!u?.mpAccessToken) return { token: null, r: { estado: "sin-conectar" } };
   if (!forzar && !porVencer(u.mpTokenExpiresAt)) {
     return { token: u.mpAccessToken, r: { estado: "vigente", venceAt: u.mpTokenExpiresAt } };
   }
 
-  /* Dos renovaciones del mismo vendedor a la vez comparten la misma promesa.
+  /* Dos renovaciones de la misma credencial a la vez comparten la misma promesa.
      El updateMany condicionado no alcanza solo: si el rechazo de la segunda
      vuelve antes de que la primera escriba el par nuevo, la segunda ve la
      fila vieja y da por vencida una credencial sana. Con una sola instancia
      (ecosystem.config.cjs), esto lo hace imposible. Idea tomada del stash
      «mp: renovar token y aviso de desconexion» del 11 de octubre de 2026. */
-  const enCurso = renovando.get(userId);
+  const k = clave(l);
+  const enCurso = renovando.get(k);
   if (enCurso) return enCurso;
-  const p = renovar(userId, u).finally(() => renovando.delete(userId));
-  renovando.set(userId, p);
+  const p = renovar(l, u).finally(() => renovando.delete(k));
+  renovando.set(k, p);
   return p;
 }
 
 const renovando = new Map<string, Promise<Resultado>>();
 
-async function renovar(
-  userId: string,
-  u: { mpAccessToken: string | null; mpRefreshToken: string | null; mpTokenExpiresAt: Date | null },
-): Promise<Resultado> {
+async function renovar(l: Lugar, u: Fila): Promise<Resultado> {
   if (!u.mpRefreshToken) {
     const detalle = "la conexión no trajo refresh token";
     return vencida(u.mpTokenExpiresAt)
@@ -125,27 +163,24 @@ async function renovar(
     /* El refresh token es de un solo uso, así que la fila sólo se pisa si
        todavía tiene el que acabamos de gastar. Si no lo tiene, otro pedido
        renovó entre nuestra lectura y nuestra escritura: la suya es la buena. */
-    const { count } = await db.user.updateMany({
-      where: { id: userId, mpRefreshToken: u.mpRefreshToken },
-      data: {
-        mpAccessToken: nuevo.accessToken,
-        mpRefreshToken: nuevo.refreshToken,
-        mpTokenExpiresAt: venceAt,
-      },
+    const count = await escribirSi(l, u.mpRefreshToken, {
+      mpAccessToken: nuevo.accessToken,
+      mpRefreshToken: nuevo.refreshToken,
+      mpTokenExpiresAt: venceAt,
     });
     if (count === 0) {
-      const ajena = await laDeOtro(userId, u.mpRefreshToken);
+      const ajena = await laDeOtro(l, u.mpRefreshToken);
       if (ajena) return ajena;
     }
     console.log(
-      `[mp token] renovada la credencial de ${userId}; vence ${venceAt.toISOString().slice(0, 10)}`,
+      `[mp token] renovada la credencial de ${clave(l)}; vence ${venceAt.toISOString().slice(0, 10)}`,
     );
     return { token: nuevo.accessToken, r: { estado: "renovada", venceAt } };
   } catch (e) {
     /* Dos compras a la vez en la ventana de renovación gastan el mismo refresh
        token; Mercado Pago le dice que no al segundo. Si la fila ya cambió, el
        primero ganó y su credencial sirve para los dos. */
-    const ajena = await laDeOtro(userId, u.mpRefreshToken);
+    const ajena = await laDeOtro(l, u.mpRefreshToken);
     if (ajena) return ajena;
 
     const detalle =
@@ -153,14 +188,14 @@ async function renovar(
     if (vencida(u.mpTokenExpiresAt)) {
       return { token: null, r: { estado: "vencida", venceAt: u.mpTokenExpiresAt, detalle } };
     }
-    console.warn(`[mp token] no se pudo renovar la credencial de ${userId}, todavía vigente:`, detalle);
+    console.warn(`[mp token] no se pudo renovar la credencial de ${clave(l)}, todavía vigente:`, detalle);
     return { token: u.mpAccessToken, r: { estado: "no-renovada", venceAt: u.mpTokenExpiresAt, detalle } };
   }
 }
 
 /** Si la fila ya no tiene el refresh token que leímos, alguien renovó primero. */
-async function laDeOtro(userId: string, refreshGastado: string): Promise<Resultado | null> {
-  const ahora = await db.user.findUnique({ where: { id: userId }, select: SELECT });
+async function laDeOtro(l: Lugar, refreshGastado: string): Promise<Resultado | null> {
+  const ahora = await leer(l);
   if (ahora?.mpAccessToken && ahora.mpRefreshToken && ahora.mpRefreshToken !== refreshGastado) {
     return {
       token: ahora.mpAccessToken,

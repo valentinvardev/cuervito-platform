@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { busUserDashboardCache, slugify, uniqueSlug } from "~/app/dashboard/_nucleo";
 import { auth } from "~/server/auth";
+import { cuentaElegida } from "~/server/cuentas-mp";
 import { db } from "~/server/db";
 
 import { COMISION_CON, COMISION_SIN } from "./tarifas";
@@ -28,6 +29,9 @@ const esquema = z.object({
   eventDate: z.string().optional(),
   recognition: z.boolean(),
   pricePerPhoto: z.number().min(0).max(10_000_000),
+  /** En qué cuenta de Mercado Pago cobra. Sólo lo manda quien tiene más de
+   *  una; sin esto, la principal. */
+  cuentaMp: z.string().max(60).optional(),
 });
 
 export async function crearEventoAction(
@@ -46,6 +50,13 @@ export async function crearEventoAction(
   }
   const d = parsed.data;
 
+  // Contra las cuentas que el formulario le pudo ofrecer a ESTE usuario: el
+  // id de una cuenta ajena, o de una propia sin el permiso, no pasa.
+  const cuenta = await cuentaElegida(session.user.id, d.cuentaMp);
+  if (!cuenta.ok) {
+    return { error: "Esa cuenta de Mercado Pago ya no está disponible. Elegí otra.", campo: "cuentaMp" };
+  }
+
   const slug = await uniqueSlug(slugify(d.name), session.user.id);
 
   const ev = await db.event.create({
@@ -62,6 +73,7 @@ export async function crearEventoAction(
       // cambian los porcentajes, los eventos ya creados tienen que seguir con
       // el que se les prometió al crearlos.
       platformFeePct: d.recognition ? COMISION_CON : COMISION_SIN,
+      cuentaMpId: cuenta.cuentaMpId,
       // Nace en borrador. Publicar es una decisión aparte y se toma cuando las
       // fotos ya están arriba: un evento publicado y vacío es un link que se
       // reparte y no muestra nada.

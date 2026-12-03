@@ -45,6 +45,8 @@ export async function sesionPanel() {
       // Para que Métodos de pago diga «vencida» cuando Mercado Pago cortó la
       // conexión y hay que volver a autorizar.
       mpTokenExpiresAt: true,
+      // Si puede conectar más de una cuenta de Mercado Pago (lo da un admin).
+      mpMulticuenta: true,
       // Para puedeUsarHistorias, sin una consulta más en el layout.
       historiasEnabled: true,
     },

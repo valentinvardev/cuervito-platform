@@ -27,6 +27,7 @@ import {
   suspendUserAction,
   toggleGiftAction,
   toggleHistoriasAction,
+  toggleMulticuentaAction,
 } from "../actions";
 import { QuotaOverrideForm } from "./quota-override-form";
 import { SuspendDialog } from "./suspend-dialog";
@@ -71,6 +72,13 @@ export default async function AdminUserDetail(props: {
           storageQuotaBytes: true,
           recognitionQuotaMonthly: true,
           giftEnabled: true,
+          mpMulticuenta: true,
+          // Las adicionales, con cuántos eventos cobran en cada una: es lo que
+          // hay que saber antes de tocar el permiso.
+          cuentasMp: {
+            orderBy: { connectedAt: "asc" },
+            select: { id: true, alias: true, mpEmail: true, _count: { select: { events: true } } },
+          },
           historiasEnabled: true,
           emailsPromocionales: true,
           _count: { select: { eventsOwned: true, sales: true, photosOwned: { where: { deletedAt: null, fileSize: { not: null } } } } },
@@ -290,6 +298,52 @@ export default async function AdminUserDetail(props: {
                 }
               >
                 {user.giftEnabled ? "Sacar el permiso" : "Habilitar regalos"}
+              </button>
+            </form>
+          </div>
+
+          <div className="aj">
+            <div className="aj-t">
+              <b>
+                {user.mpMulticuenta
+                  ? "Puede cobrar en varias cuentas de Mercado Pago"
+                  : "Cobra en una sola cuenta de Mercado Pago"}
+              </b>
+              <span>
+                {user.mpMulticuenta
+                  ? "Conecta cuentas adicionales desde Métodos de pago y elige en cada evento en cuál cobra."
+                  : "Con el permiso, puede conectar más cuentas y elegir en cada evento en cuál cobra."}{" "}
+                {user.cuentasMp.length === 0
+                  ? "No tiene cuentas adicionales."
+                  : `Adicionales: ${user.cuentasMp
+                      .map(
+                        (c) =>
+                          `${c.alias}${c.mpEmail ? ` (${c.mpEmail})` : ""}, ${n(c._count.events)} ${c._count.events === 1 ? "evento" : "eventos"}`,
+                      )
+                      .join(" · ")}.`}
+                {!user.mpMulticuenta && user.cuentasMp.some((c) => c._count.events > 0) && (
+                  <>
+                    {" "}
+                    <b style={{ color: "var(--acento-txt)", fontWeight: 500 }}>
+                      Sin el permiso, esos eventos siguen cobrando en su cuenta adicional.
+                    </b>
+                  </>
+                )}
+              </span>
+            </div>
+            <form action={toggleMulticuentaAction}>
+              <input type="hidden" name="userId" value={user.id} />
+              <input type="hidden" name="enabled" value={user.mpMulticuenta ? "0" : "1"} />
+              <button
+                type="submit"
+                className={user.mpMulticuenta ? "btn btn-ghost btn-sm" : "btn btn-pri btn-sm"}
+                data-tip={
+                  user.mpMulticuenta
+                    ? "Deja de poder sumar cuentas y de elegir cuenta por evento; lo ya elegido no cambia"
+                    : "Puede conectar más cuentas y elegir en cuál cobra cada evento"
+                }
+              >
+                {user.mpMulticuenta ? "Sacar el permiso" : "Habilitar varias cuentas"}
               </button>
             </form>
           </div>
@@ -596,6 +650,8 @@ const ACCION: Record<string, string> = {
   DISABLE_GIFT: "regalos quitados",
   ENABLE_HISTORIAS: "historias habilitadas",
   DISABLE_HISTORIAS: "historias quitadas",
+  ENABLE_MP_MULTICUENTA: "varias cuentas de MP habilitadas",
+  DISABLE_MP_MULTICUENTA: "varias cuentas de MP quitadas",
   ADD_DOMAIN: "dominio conectado",
   REMOVE_DOMAIN: "dominio quitado",
 };

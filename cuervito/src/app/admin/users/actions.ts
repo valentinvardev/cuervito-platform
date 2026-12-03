@@ -140,6 +140,42 @@ export async function toggleGiftAction(formData: FormData): Promise<void> {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
+// Varias cuentas de Mercado Pago
+// ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * Darle (o sacarle) a esta cuenta la posibilidad de conectar más de un Mercado
+ * Pago y elegir, evento por evento, en cuál cobra.
+ *
+ * Sacarlo no desconecta nada ni mueve ningún evento: los que ya cobran en una
+ * cuenta adicional siguen cobrando ahí. Lo que se corta es sumar cuentas y
+ * elegir cuenta en un evento. Cambiar adónde va la plata de ventas en curso es
+ * una decisión aparte, y no puede ser el efecto lateral de un interruptor.
+ *
+ * Queda en el log porque decide adónde puede ir plata.
+ */
+export async function toggleMulticuentaAction(formData: FormData): Promise<void> {
+  const actorId = await assertAdmin();
+  const targetId = campo(formData, "userId");
+  const enabled = campo(formData, "enabled") === "1";
+  if (!targetId) return;
+
+  await db.user.update({
+    where: { id: targetId },
+    data: { mpMulticuenta: enabled },
+  });
+  await logAction(
+    actorId,
+    enabled ? "ENABLE_MP_MULTICUENTA" : "DISABLE_MP_MULTICUENTA",
+    "User",
+    targetId,
+  );
+
+  revalidatePath(`/admin/users/${targetId}`);
+  revalidatePath("/admin/users");
+}
+
+// ──────────────────────────────────────────────────────────────────────────
 // Estudio de historias
 // ──────────────────────────────────────────────────────────────────────────
 

@@ -59,12 +59,16 @@ export async function POST(req: NextRequest) {
       pricePerPhoto: true,
       platformFeePct: true,
       ownerId: true,
+      // La cuenta adicional en la que cobra este evento, si eligió una. Null es
+      // la principal del dueño. Sin la credencial: ésa la pide tokenDeVendedor.
+      cuentaMp: { select: { id: true, userId: true, alias: true, mpUserId: true } },
       owner: {
         select: {
           id: true,
           // Para el aviso al equipo cuando el cobro falla: de quién es la tienda.
           name: true,
           mpAccessToken: true,
+          mpUserId: true,
           mpConnectedAt: true,
           status: true,
           role: true,
@@ -180,6 +184,14 @@ export async function POST(req: NextRequest) {
      de los controles, que es lo que hace que el compilador las acepte. */
   const evento = event;
   const datos = parsed.data;
+
+  /* En qué cuenta se cobra. La adicional vale sólo si es del dueño del evento:
+     es lo que garantizan los formularios, y acá se vuelve a mirar porque es
+     adónde va la plata. Cualquier otra cosa cae en la principal, que es suya.
+     El permiso mpMulticuenta NO se mira: sacarlo impide elegir, no corta el
+     cobro de los eventos que ya tenían su cuenta. */
+  const cuenta = event.cuentaMp?.userId === event.ownerId ? event.cuentaMp : null;
+  const cuentaId = cuenta?.id ?? null;
 
   /* ── Entregar sin cobrar ──────────────────────────────────────────────────
      Dos caminos distintos terminan en lo mismo: la venta nace ya entregada,
@@ -360,7 +372,7 @@ export async function POST(req: NextRequest) {
       { status: 503 },
     );
   }
-  if (!event.owner.mpAccessToken) {
+  if (!cuenta && !event.owner.mpAccessToken) {
     return NextResponse.json(
       { error: "El fotógrafo aún no conectó Mercado Pago." },
       { status: 409 },
@@ -383,6 +395,7 @@ export async function POST(req: NextRequest) {
         platformFeeCents,
         sellerNetCents,
         status: "PENDING",
+        mpCollectorId: cuenta ? cuenta.mpUserId : event.owner.mpUserId,
         trafficSource,
         items: {
           create: items.map((i) => ({ photoId: i.photoId, priceCents: i.priceCents })),
@@ -431,10 +444,10 @@ export async function POST(req: NextRequest) {
        otro error es del pedido, y repetirlo es repetir el error. */
     let pref: Awaited<ReturnType<typeof createPreference>>;
     try {
-      pref = await cobrar(await tokenDeVendedor(evento.ownerId));
+      pref = await cobrar(await tokenDeVendedor(evento.ownerId, { cuentaId }));
     } catch (e) {
       if (!(e instanceof MpApiError && e.credencialInvalida)) throw e;
-      pref = await cobrar(await tokenDeVendedor(evento.ownerId, { forzar: true }));
+      pref = await cobrar(await tokenDeVendedor(evento.ownerId, { forzar: true, cuentaId }));
     }
 
     await db.sale.update({
@@ -480,10 +493,10 @@ export async function POST(req: NextRequest) {
           ? "Una tienda no puede cobrar: Mercado Pago rechaza la credencial del fotógrafo"
           : "Una compra no pudo iniciar el pago en Mercado Pago",
         lineas: [
-          `Tienda de ${evento.owner.name ?? evento.ownerId}, evento «${evento.name}»: ${photos.length} ${photos.length === 1 ? "foto" : "fotos"} por $${Math.round(totalCents / 100).toLocaleString("es-AR")}.`,
+          `Tienda de ${evento.owner.name ?? evento.ownerId}, evento «${evento.name}»${cuenta ? `, que cobra en su cuenta adicional «${cuenta.alias}»` : ""}: ${photos.length} ${photos.length === 1 ? "foto" : "fotos"} por $${Math.round(totalCents / 100).toLocaleString("es-AR")}.`,
           `Es la compra fallida número ${fallidas} de las últimas 24 horas en esta tienda.`,
           credencial
-            ? "La credencial de Mercado Pago del fotógrafo ya no sirve y no se pudo renovar: tiene que volver a conectar su cuenta desde Métodos de pago. Hasta entonces, todas las compras de su tienda fallan al iniciar el pago."
+            ? "La credencial de Mercado Pago del fotógrafo ya no sirve y no se pudo renovar: tiene que volver a conectar esa cuenta desde Métodos de pago. Hasta entonces, todas las compras de su tienda fallan al iniciar el pago."
             : "Mercado Pago no aceptó la preferencia. El detalle de abajo dice por qué; si se repite, el aviso vuelve en una hora.",
         ],
         detalle,
