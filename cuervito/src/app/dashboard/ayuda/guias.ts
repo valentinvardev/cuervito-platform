@@ -101,7 +101,7 @@ export const GUIAS: Guia[] = [
           "El dorsal está doblado, tapado por un brazo o con sombra, y se lee mal o no se lee.",
           "La foto todavía se está procesando. En el evento, «Buscables» dice cuántas ya se pueden encontrar.",
         ],
-        tip: "Si en las primeras diez fotos no aparece ningún número, la lectura de dorsales se apaga sola para ese evento: pasa en trail, ciclismo o entrenamientos. La búsqueda por cara sigue igual.",
+        tip: "Si en las primeras cuarenta fotos no aparece ningún número, la lectura de dorsales se apaga sola para ese evento: pasa en trail, ciclismo o entrenamientos. La búsqueda por cara sigue igual.",
       },
       {
         titulo: "Cómo mejorar los resultados",

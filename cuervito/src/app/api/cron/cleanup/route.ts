@@ -82,8 +82,9 @@ export async function POST(req: NextRequest) {
     // Best-effort S3 cleanup. If S3 fails, leave the DB rows so we retry
     // tomorrow instead of orphaning paid buyers' download attempts.
     try {
-      // DeleteObjects caps at 1000 keys per call; BATCH_SIZE*2 ≤ 1000.
-      await deleteS3Objects(s3Keys);
+      // DeleteObjects acepta hasta 1000 claves por llamada, y cada foto trae
+      // hasta cinco: un lote de 500 fotos son 2500. Va de a mil.
+      for (let i = 0; i < s3Keys.length; i += 1000) await deleteS3Objects(s3Keys.slice(i, i + 1000));
     } catch (err) {
       console.error("[cron cleanup] S3 delete failed:", err);
       return NextResponse.json(

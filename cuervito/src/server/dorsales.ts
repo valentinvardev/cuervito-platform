@@ -15,8 +15,17 @@ import { db } from "~/server/db";
  * hace que el atleta encuentre sus fotos.
  */
 
-/** Cuántas fotos procesadas hacen falta para decidir. */
-const MUESTRA = 10;
+/**
+ * Cuántas fotos procesadas hacen falta para decidir.
+ *
+ * Eran diez, y diez seguidas se parecen demasiado entre sí: son el mismo
+ * momento del evento. Un triatlón que arranca por la natación y un partido
+ * que arranca por la entrada en calor quedaron sin búsqueda por dorsal con
+ * más de mil fotos por delante. Cuarenta cuestan treinta lecturas más en el
+ * evento que de verdad no tiene números, y es mucho más difícil que ninguna
+ * de cuarenta muestre uno en un evento que sí los tiene.
+ */
+const MUESTRA = 40;
 
 /**
  * Un dorsal plausible: de 2 a 5 dígitos.
@@ -67,7 +76,7 @@ export async function evaluarDorsales(eventId: string): Promise<boolean> {
 
   const conDorsal = procesadas.filter((p) => pareceDorsal(p.bibNumbers)).length;
 
-  // Con que UNA de las diez tenga un número plausible alcanza para seguir. El
+  // Con que UNA de la muestra tenga un número plausible alcanza para seguir. El
   // umbral es bajo a propósito: apagar de más le saca al fotógrafo la búsqueda
   // por dorsal sin que él haya pedido nada, y eso es peor que gastar de más.
   const sigue = conDorsal > 0;

@@ -1133,7 +1133,7 @@ export function Pantalla({
                 <div className="porque">
                   <Info />
                   <span>
-                    La lectura de dorsales se apagó sola: en las primeras diez fotos procesadas no
+                    La lectura de dorsales se apagó sola: en las primeras cuarenta fotos procesadas no
                     apareció ningún número. Pasa en trail, ciclismo o entrenamientos, donde nadie
                     lleva dorsal. La búsqueda por cara sigue funcionando igual.
                   </span>
