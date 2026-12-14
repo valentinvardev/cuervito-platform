@@ -25,5 +25,8 @@ export async function register() {
     // Renueva las credenciales de Mercado Pago antes de que venzan y avisa si no puede.
     const { arrancarVigiaPagos } = await import("~/server/vigia-pagos");
     arrancarVigiaPagos();
+    // Vacía la papelera vencida y apaga los links de descarga caducos, una vez por día.
+    const { arrancarLimpieza } = await import("~/server/limpieza");
+    arrancarLimpieza();
   }
 }

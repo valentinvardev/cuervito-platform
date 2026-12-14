@@ -374,16 +374,20 @@ header `x-foco`, para que el arrastre arranque de ahí.
 
 ### Cron
 
-`POST /api/cron/cleanup` (con `Authorization: Bearer $CRON_SECRET`), diario:
+La limpieza diaria corre **sola en el proceso** (`server/limpieza.ts`, arranca
+desde `instrumentation.ts`): mira cada hora y corre si pasaron más de 24 desde
+la última. El VPS no tiene cron, así que mientras dependió de un crontab no
+corrió nunca. `POST /api/cron/cleanup` (con `Authorization: Bearer
+$CRON_SECRET`) queda como empujón a mano y hace además el paso 1:
 1. Adopta o borra las subidas que se firmaron y nunca llegaron, preguntándole a
    S3 con HEAD antes de decidir. Va **primero**: estaba después del paso 2, que
    corta con 502 si S3 falla, así que un mal día de S3 salteaba esta limpieza
    entera.
 2. Borra de S3 y de la DB las fotos con `deletedAt` anterior a
-   `PHOTO_RETENTION_DAYS`, en lotes de 500.
+   `PHOTO_RETENTION_DAYS`, en lotes de 500 y hasta 4 lotes por corrida.
 3. Limpia los `downloadToken` vencidos — la `Sale` queda para la contabilidad.
 4. Deja `cron:cleanup:ultimaCorrida` en `Setting`, que es la única forma de
-   saber desde afuera si el crontab del VPS existe de verdad.
+   saber desde afuera si corrió, y lo que decide si hoy ya se hizo.
 
 `POST /api/cron/procesador` (mismo secreto), cada 5 minutos: **es un respaldo,
 no el mecanismo**. La cola trabaja sola mientras el proceso viva; esto la
