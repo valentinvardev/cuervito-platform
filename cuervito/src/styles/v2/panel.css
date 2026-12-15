@@ -171,12 +171,13 @@ body { overflow-x: hidden; }
 .uso-s[data-nivel="alto"] { color: var(--acento-txt); }
 .uso-s[data-nivel="lleno"] { color: var(--bad-txt); font-weight: 500; }
 .uso-pedir { justify-self: start; margin-top: -4px; }
-/* En una notebook de 768 px el riel ya entra justo (657 px útiles con la barra
-   del navegador), y el medidor lo hacía scrollear: el perfil y «Escribinos»
-   quedaban debajo del borde. Ahí se muestra sólo cuando hay algo que mirar;
-   con lugar de sobra no se pierde nada importante. */
+/* Se ve siempre. En una notebook de 768 px el riel entra justo (657 px útiles
+   con la barra del navegador), y ahí el medidor se ocultaba mientras sobraba
+   lugar: quien lo buscaba creía que había desaparecido. Ahora en pantallas
+   bajas se aprieta en vez de irse; si igual no entra, el riel scrollea. */
 @media (max-height: 760px) {
-  .uso[data-nivel="ok"] { display: none; }
+  .uso { gap: 6px; margin-bottom: var(--s-2); padding-top: 8px; }
+  .uso-f { gap: 3px; }
 }
 
 /* ── Lo que todavía no está ─────────────────────────────────────────────────
